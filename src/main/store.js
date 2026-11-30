@@ -63,6 +63,13 @@ class Store {
     this.db = null; this.service = null; this.vault = null;
   }
 
+  /** The paper-form criteria are added once (the user can then edit or delete them). */
+  seedForm() {
+    try {
+      if (!this.db.getSetting('form_criteria_v1')) this.service.addFormCriteria(false);
+    } catch (e) { console.error('form criteria', e); }
+  }
+
   /** After a successful admin login, show a recovery key once if the admin has not saved one yet. */
   maybeRecoveryKey(user) {
     if (user.role !== 'admin' || this.config.get('recovery_confirmed')) return null;
@@ -91,6 +98,7 @@ class Store {
     await this.openWith(plain);
     let user;
     try { user = this.service.login(username, password); } catch (e) { this.discard(); throw e; }
+    this.seedForm();
     return { ...user, recovery_key: this.maybeRecoveryKey(user) };
   }
 
@@ -106,6 +114,7 @@ class Store {
     this.vault.setPassword(user.username, password);
     this.db.inTx = 0;
     this.db.save();
+    this.seedForm();
     return { ...user, recovery_key: this.maybeRecoveryKey(user) };
   }
 
@@ -140,6 +149,7 @@ class Store {
     svc.audit('encrypt_database', 'database', null, `pending reset: ${others.join(', ')}`);
 
     this.encryptOldBackups();
+    this.seedForm();
     return { ...user, recovery_key: this.maybeRecoveryKey(user), migrated: true, pending_reset: others };
   }
 
@@ -171,7 +181,9 @@ class Store {
     this.vault = vault;
     await this.openWith(plain);
     try {
-      return this.service.resetPasswordForRecovery(username, newPassword);
+      const u = this.service.resetPasswordForRecovery(username, newPassword);
+      this.seedForm();
+      return u;
     } catch (e) { this.discard(); throw e; }
   }
 

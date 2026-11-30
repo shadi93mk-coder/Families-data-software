@@ -5,7 +5,9 @@ const bcrypt = require('bcryptjs');
 
 const ROLES = ['admin', 'editor', 'viewer'];
 const ARCHIVE_REASONS = ['death', 'travel', 'other'];
-const CRITERION_TYPES = ['number', 'text', 'yesno', 'select', 'date'];
+const crit = require('./criteria');
+
+const { CRITERION_TYPES } = crit;
 
 class AppError extends Error {
   constructor(code, extra) { super(code); this.code = code; this.extra = extra; }
@@ -63,10 +65,10 @@ class Service {
     const a = this.db.get('SELECT COUNT(*) AS n FROM aid_types').n;
     if (a === 0) {
       const defaults = [
-        ['مبلغ مالي', 'Cash', 'Դրամական աջակցություն', 'SYP'],
-        ['كوبون', 'Voucher', 'Կտրոն', ''],
-        ['سلة غذائية', 'Food basket', 'Սննդի փաթեթ', ''],
-        ['سلة صحية', 'Hygiene kit', 'Հիգիենայի պարագաների փաթեթ', ''],
+        ['مبلغ مالي', 'Cash', '', 'SYP'],
+        ['كوبون', 'Voucher', '', ''],
+        ['سلة غذائية', 'Food basket', '', ''],
+        ['سلة صحية', 'Hygiene kit', '', ''],
       ];
       for (const d of defaults) this.db.run('INSERT INTO aid_types(name_ar,name_en,name_hy,unit) VALUES(?,?,?,?)', d);
     }
@@ -186,34 +188,49 @@ class Service {
   }
 
   // ---------------------------------------------------------------- criteria
-  listCriteria(includeInactive = true) {
+  /** @param {boolean} includeInactive  @param {'family'|'member'} [scope] */
+  listCriteria(includeInactive = true, scope) {
     this.require('viewer');
-    const rows = this.db.all(`SELECT * FROM criteria ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY sort_order, id`);
-    return rows.map(r => ({ ...r, options: parseJSON(r.options, []), active: !!r.active, required: !!r.required }));
+    return this.criteriaInternal(includeInactive, scope);
+  }
+
+  criteriaInternal(includeInactive = false, scope) {
+    const where = [];
+    const p = [];
+    if (!includeInactive) where.push('c.active = 1');
+    if (scope) { where.push('c.scope = ?'); p.push(scope); }
+    return this.db.all(`SELECT c.* FROM criteria c LEFT JOIN criteria_sections s ON s.id = c.section_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY c.scope, COALESCE(s.sort_order, 999999), c.section_id, c.sort_order, c.id`, p).map(crit.parseCriterion);
   }
 
   saveCriterion(c) {
     this.require('admin');
-    if (!CRITERION_TYPES.includes(c.type)) throw new AppError('invalid_type');
-    if (!str(c.label_ar) && !str(c.label_en) && !str(c.label_hy)) throw new AppError('label_required');
-    const options = (c.type === 'select' ? (c.options || []) : [])
-      .filter(o => str(o.label_ar) || str(o.label_en) || str(o.label_hy))
-      .map((o, i) => ({
-        value: str(o.value) || `opt${i + 1}_${Date.now().toString(36)}`,
-        label_ar: str(o.label_ar), label_en: str(o.label_en), label_hy: str(o.label_hy),
-        points: Number(o.points) || 0,
-      }));
-    if (c.type === 'select' && options.length === 0) throw new AppError('options_required');
-    const vals = [str(c.label_ar), str(c.label_en), str(c.label_hy), c.type, JSON.stringify(options),
+    const def = crit.cleanDefinition(c);
+    const scope = c.scope === 'member' ? 'member' : 'family';
+    if (def.show_if) {
+      const parent = this.db.get('SELECT key, scope, type FROM criteria WHERE key = ?', [def.show_if.key]);
+      if (!parent || parent.scope !== scope || !['yesno', 'select'].includes(parent.type) || parent.key === c.key) def.show_if = null;
+    }
+    const sectionId = c.section_id ? Number(c.section_id) : null;
+    const vals = [str(c.label_ar), str(c.label_en), str(c.label_hy), c.type, JSON.stringify(def.options),
       Number(c.points) || 0, c.max_points === '' || c.max_points === null || c.max_points === undefined ? null : Number(c.max_points),
-      c.required ? 1 : 0, c.active === false ? 0 : 1, Number(c.sort_order) || 0];
+      c.required ? 1 : 0, c.active === false ? 0 : 1, Number(c.sort_order) || 0,
+      scope, sectionId, JSON.stringify(def.columns), JSON.stringify(def.rows), def.show_if ? JSON.stringify(def.show_if) : null];
+    const cols = 'label_ar=?, label_en=?, label_hy=?, type=?, options=?, points=?, max_points=?, required=?, active=?, sort_order=?, scope=?, section_id=?, columns=?, rows=?, show_if=?';
     if (c.id) {
-      this.db.run('UPDATE criteria SET label_ar=?, label_en=?, label_hy=?, type=?, options=?, points=?, max_points=?, required=?, active=?, sort_order=? WHERE id=?', [...vals, c.id]);
+      const old = this.db.get('SELECT scope, type FROM criteria WHERE id = ?', [c.id]);
+      if (!old) throw new AppError('not_found');
+      // changing scope or type would make stored values meaningless
+      if (old.scope !== scope || old.type !== c.type) throw new AppError('cannot_change_type');
+      this.db.run(`UPDATE criteria SET ${cols} WHERE id=?`, [...vals, c.id]);
       this.audit('update', 'criterion', c.id, c.label_ar || c.label_en);
       return c.id;
     }
-    const key = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const r = this.db.run('INSERT INTO criteria(label_ar,label_en,label_hy,type,options,points,max_points,required,active,sort_order,key) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [...vals, key]);
+    const key = str(c.key) || 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    if (this.db.get('SELECT id FROM criteria WHERE key = ?', [key])) throw new AppError('duplicate_key');
+    const r = this.db.run(`INSERT INTO criteria(label_ar,label_en,label_hy,type,options,points,max_points,required,active,sort_order,scope,section_id,columns,rows,show_if,key)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [...vals, key]);
     this.audit('create', 'criterion', r.id, c.label_ar || c.label_en);
     return r.id;
   }
@@ -222,17 +239,76 @@ class Service {
     this.require('admin');
     const c = this.db.get('SELECT * FROM criteria WHERE id = ?', [id]);
     if (!c) return false;
+    const like = `%"${c.key}"%`;
+    const strip = (table, col) => {
+      for (const r of this.db.all(`SELECT id, ${col} AS v FROM ${table} WHERE ${col} LIKE ?`, [like])) {
+        const o = parseJSON(r.v, {});
+        delete o[c.key];
+        this.db.run(`UPDATE ${table} SET ${col} = ? WHERE id = ?`, [JSON.stringify(o), r.id]);
+      }
+    };
     this.db.tx(() => {
       this.db.run('DELETE FROM criteria WHERE id = ?', [id]);
-      // remove stored values from families
-      for (const f of this.db.all("SELECT id, custom FROM families WHERE custom LIKE ?", [`%"${c.key}"%`])) {
-        const custom = parseJSON(f.custom, {});
-        delete custom[c.key];
-        this.db.run('UPDATE families SET custom = ? WHERE id = ?', [JSON.stringify(custom), f.id]);
-      }
+      // conditions that pointed at this criterion no longer apply
+      this.db.run('UPDATE criteria SET show_if = NULL WHERE show_if LIKE ?', [`%"key":"${c.key}"%`]);
+      if (c.scope === 'member') { strip('families', 'head_custom'); strip('members', 'custom'); } else strip('families', 'custom');
     });
     this.audit('delete', 'criterion', id, c.label_ar || c.label_en);
     return true;
+  }
+
+  // ---------------------------------------------------------------- criteria sections
+  listSections(scope) {
+    this.require('viewer');
+    return this.db.all(`SELECT * FROM criteria_sections ${scope ? 'WHERE scope = ?' : ''} ORDER BY scope, sort_order, id`, scope ? [scope] : []);
+  }
+
+  saveSection(sec) {
+    this.require('admin');
+    if (!str(sec.label_ar) && !str(sec.label_en) && !str(sec.label_hy)) throw new AppError('label_required');
+    const scope = sec.scope === 'member' ? 'member' : 'family';
+    const vals = [str(sec.label_ar), str(sec.label_en), str(sec.label_hy), Number(sec.sort_order) || 0];
+    if (sec.id) {
+      this.db.run('UPDATE criteria_sections SET label_ar=?, label_en=?, label_hy=?, sort_order=? WHERE id=?', [...vals, sec.id]);
+      return sec.id;
+    }
+    return this.db.run('INSERT INTO criteria_sections(label_ar,label_en,label_hy,sort_order,scope,key) VALUES(?,?,?,?,?,?)',
+      [...vals, scope, str(sec.key) || null]).id;
+  }
+
+  deleteSection(id) {
+    this.require('admin');
+    this.db.tx(() => {
+      this.db.run('UPDATE criteria SET section_id = NULL WHERE section_id = ?', [id]);
+      this.db.run('DELETE FROM criteria_sections WHERE id = ?', [id]);
+    });
+    return true;
+  }
+
+  /** Adds the criteria of the paper form (only those whose key does not exist yet). Returns how many were added. */
+  addFormCriteria(force) {
+    if (force) this.require('admin');
+    const { SECTIONS, CRITERIA } = require('./form-criteria');
+    let added = 0;
+    this.db.tx(() => {
+      const secIds = {};
+      for (const sec of SECTIONS) {
+        const ex = this.db.get('SELECT id FROM criteria_sections WHERE key = ?', [sec.key]);
+        secIds[sec.key] = ex ? ex.id : this.db.run('INSERT INTO criteria_sections(key, scope, label_ar, label_en, sort_order) VALUES(?,?,?,?,?)',
+          [sec.key, sec.scope, sec.label_ar, sec.label_en, sec.sort_order]).id;
+      }
+      CRITERIA.forEach((c, i) => {
+        if (this.db.get('SELECT id FROM criteria WHERE key = ?', [c.key])) return;
+        const def = crit.cleanDefinition(c);
+        this.db.run(`INSERT INTO criteria(key, scope, section_id, label_ar, label_en, type, options, columns, rows, show_if, points, sort_order, active, required)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,0)`, [c.key, c.scope, secIds[c.section], c.label_ar, c.label_en, c.type, JSON.stringify(def.options),
+          JSON.stringify(def.columns), JSON.stringify(def.rows), def.show_if ? JSON.stringify(def.show_if) : null, Number(c.points) || 0, (i + 1) * 10]);
+        added++;
+      });
+      this.db.set('form_criteria_v1', '1');
+    });
+    if (added && this.user) this.audit('create', 'criterion', null, `form criteria: ${added}`);
+    return added;
   }
 
   // ---------------------------------------------------------------- aid types
@@ -275,8 +351,9 @@ class Service {
     const f = this.db.get('SELECT * FROM families WHERE id = ?', [id]);
     if (!f) throw new AppError('not_found');
     f.custom = parseJSON(f.custom, {});
+    f.head_custom = parseJSON(f.head_custom, {});
     f.members = this.db.all('SELECT * FROM members WHERE family_id = ? ORDER BY id', [id])
-      .map(m => ({ ...m, has_disability: !!m.has_disability, chronic_illness: !!m.chronic_illness }));
+      .map(m => ({ ...m, custom: parseJSON(m.custom, {}), has_disability: !!m.has_disability, chronic_illness: !!m.chronic_illness }));
     f.distributions = this.db.all(`SELECT d.*, a.name_ar, a.name_en, a.name_hy, a.unit FROM distributions d
       JOIN aid_types a ON a.id = d.aid_type_id WHERE d.family_id = ? ORDER BY d.date DESC, d.id DESC`, [id]);
     return f;
@@ -295,26 +372,18 @@ class Service {
   saveFamily(f) {
     this.require('editor');
     if (!str(f.head_name)) throw new AppError('head_name_required');
-    const criteria = this.listCriteria(false);
-    const custom = {};
-    for (const c of criteria) {
-      let v = f.custom ? f.custom[c.key] : undefined;
-      if (v === '' || v === undefined || v === null) {
-        if (c.required) throw new AppError('criterion_required', c.label_ar || c.label_en || c.label_hy);
-        continue;
-      }
-      if (c.type === 'number') { v = Number(v); if (Number.isNaN(v)) continue; }
-      if (c.type === 'yesno') v = v === true || v === 'yes' || v === 1 || v === '1' || v === 'true';
-      custom[c.key] = v;
-    }
-    // keep values of inactive criteria
+    const famCriteria = this.criteriaInternal(false, 'family');
+    const memCriteria = this.criteriaInternal(false, 'member');
+    let old = null;
     if (f.id) {
-      const old = this.db.get('SELECT custom FROM families WHERE id = ?', [f.id]);
+      old = this.db.get('SELECT custom, head_custom FROM families WHERE id = ?', [f.id]);
       if (!old) throw new AppError('not_found');
-      const oldCustom = parseJSON(old.custom, {});
-      const activeKeys = new Set(criteria.map(c => c.key));
-      for (const k of Object.keys(oldCustom)) if (!activeKeys.has(k)) custom[k] = oldCustom[k];
     }
+    // values of inactive criteria are kept untouched
+    const fam = crit.normalizeRecord(famCriteria, f.custom, old ? parseJSON(old.custom, {}) : {});
+    if (fam.missing.length) { const c = fam.missing[0]; throw new AppError('criterion_required', c.label_ar || c.label_en || c.label_hy); }
+    const custom = fam.values;
+    const headCustom = crit.normalizeRecord(memCriteria, f.head_custom, old ? parseJSON(old.head_custom, {}) : {}).values;
     let fileNo = str(f.file_no);
     if (fileNo) {
       const dup = this.db.get('SELECT id FROM families WHERE file_no = ? AND id != ?', [fileNo, f.id || 0]);
@@ -325,22 +394,23 @@ class Service {
     return this.db.tx(() => {
       const base = [str(f.head_name), str(f.head_national_id), str(f.head_birth_date), str(f.head_gender),
         str(f.phone), str(f.area), str(f.address), str(f.notes), JSON.stringify(custom),
-        str(f.head_father_name), str(f.head_mother_name), str(f.head_birth_place)];
+        str(f.head_father_name), str(f.head_mother_name), str(f.head_birth_place), JSON.stringify(headCustom)];
       let id = f.id;
       if (id) {
         this.db.run(`UPDATE families SET file_no=?, head_name=?, head_national_id=?, head_birth_date=?, head_gender=?, phone=?, area=?, address=?, notes=?, custom=?,
-          head_father_name=?, head_mother_name=?, head_birth_place=?, updated_at=datetime('now','localtime') WHERE id=?`, [fileNo || this.nextFileNo(), ...base, id]);
+          head_father_name=?, head_mother_name=?, head_birth_place=?, head_custom=?, updated_at=datetime('now','localtime') WHERE id=?`, [fileNo || this.nextFileNo(), ...base, id]);
         this.db.run('DELETE FROM members WHERE family_id = ?', [id]);
       } else {
         id = this.db.run(`INSERT INTO families(file_no, head_name, head_national_id, head_birth_date, head_gender, phone, area, address, notes, custom,
-          head_father_name, head_mother_name, head_birth_place, created_by)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [fileNo || this.nextFileNo(), ...base, this.user.username]).id;
+          head_father_name, head_mother_name, head_birth_place, head_custom, created_by)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [fileNo || this.nextFileNo(), ...base, this.user.username]).id;
       }
       for (const m of members) {
         this.db.run(`INSERT INTO members(family_id, full_name, national_id, birth_date, gender, relation, has_disability, chronic_illness, occupation, notes,
-          father_name, mother_name, birth_place)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, str(m.full_name), str(m.national_id), str(m.birth_date), str(m.gender), str(m.relation),
-          m.has_disability ? 1 : 0, m.chronic_illness ? 1 : 0, str(m.occupation), str(m.notes), str(m.father_name), str(m.mother_name), str(m.birth_place)]);
+          father_name, mother_name, birth_place, custom)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, str(m.full_name), str(m.national_id), str(m.birth_date), str(m.gender), str(m.relation),
+          m.has_disability ? 1 : 0, m.chronic_illness ? 1 : 0, str(m.occupation), str(m.notes), str(m.father_name), str(m.mother_name), str(m.birth_place),
+          JSON.stringify(crit.normalizeRecord(memCriteria, m.custom, m.custom).values)]);
       }
       this.audit(f.id ? 'update' : 'create', 'family', id, f.head_name);
       return id;
@@ -440,33 +510,14 @@ class Service {
     for (const a of this.listAidTypes()) {
       fields.push({ id: `days_since_aid:${a.id}`, type: 'number', i18n: 'f.days_since_aid_type', aid: a, neverMeansInfinite: true });
     }
-    for (const c of this.listCriteria(false)) {
-      fields.push({ id: `c:${c.key}`, type: c.type, criterion: c });
-    }
+    for (const f of crit.criteriaFields(this.criteriaInternal(false))) fields.push(crit.publicField(f));
     return fields;
-  }
-
-  computeScore(custom, criteria) {
-    let score = 0;
-    for (const c of criteria) {
-      const v = custom[c.key];
-      if (v === undefined || v === null || v === '') continue;
-      if (c.type === 'yesno' && v === true) score += c.points;
-      else if (c.type === 'number') {
-        let p = Number(v) * c.points;
-        if (c.max_points !== null && c.max_points !== undefined) p = Math.min(p, c.max_points);
-        score += p;
-      } else if (c.type === 'select') {
-        const o = c.options.find(x => x.value === v);
-        if (o) score += o.points;
-      }
-    }
-    return Math.round(score * 100) / 100;
   }
 
   /** Builds a flat record per family with computed fields used for filtering and display. */
   buildRows(status = 'active') {
-    const criteria = this.listCriteria(false);
+    const criteria = this.criteriaInternal(false);
+    const derived = crit.criteriaFields(criteria);
     const families = this.db.all('SELECT * FROM families WHERE status = ? ORDER BY id', [status]);
     const members = this.db.all('SELECT m.* FROM members m JOIN families f ON f.id = m.family_id WHERE f.status = ?', [status]);
     const dist = this.db.all(`SELECT d.family_id, d.aid_type_id, MAX(d.date) AS last, COUNT(*) AS n FROM distributions d
@@ -488,6 +539,7 @@ class Service {
       const people = [{ birth_date: f.head_birth_date, gender: f.head_gender, has_disability: 0, chronic_illness: 0 }, ...ms];
       const ages = people.map(p => ageFrom(p.birth_date, now));
       const custom = parseJSON(f.custom, {});
+      const persons = [parseJSON(f.head_custom, {}), ...ms.map(m => parseJSON(m.custom, {}))];
       const ds = distByFam.get(f.id) || [];
       const sinceAid = {};
       let lastAny = null;
@@ -529,10 +581,12 @@ class Service {
         last_aid: lastAny,
         'days_since_aid:any': lastAny ? daysBetween(lastAny, t) : null,
         custom,
-        score: this.computeScore(custom, criteria),
+        persons,
+        score: crit.computeScore(criteria, custom, persons),
       };
       for (const k of Object.keys(sinceAid)) row[`days_since_aid:${k}`] = sinceAid[k];
-      for (const k of Object.keys(custom)) row[`c:${k}`] = custom[k];
+      const ctx = { fam: custom, persons };
+      for (const d of derived) row[d.id] = d.compute(ctx);
       return row;
     });
   }
@@ -568,6 +622,7 @@ class Service {
       if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
       return String(va).localeCompare(String(vb), 'ar') * dir;
     });
+    for (const r of rows) delete r.persons;
     return rows;
   }
 
@@ -602,10 +657,12 @@ class Service {
     const sum = k => rows.reduce((s, r) => s + (r[k] || 0), 0);
     const byArea = {};
     for (const r of rows) { const a = r.area || '—'; byArea[a] = (byArea[a] || 0) + 1; }
-    const criteria = this.listCriteria(false);
+    // statistics are meaningful for yes/no, choice lists and numbers (free text and tables are filtered instead)
+    const criteria = this.criteriaInternal(false).filter(c => ['yesno', 'number', 'select'].includes(c.type));
     const criteriaStats = criteria.map(c => {
-      const s = { id: c.id, key: c.key, type: c.type, criterion: c };
-      const vals = rows.map(r => r.custom[c.key]).filter(v => v !== undefined && v !== null && v !== '');
+      const s = { id: c.id, key: c.key, type: c.type, scope: c.scope, criterion: c };
+      const raw = c.scope === 'member' ? rows.flatMap(r => r.persons.map(p => p[c.key])) : rows.map(r => r.custom[c.key]);
+      const vals = raw.filter(v => !crit.isEmpty(v));
       s.filled = vals.length;
       if (c.type === 'yesno') s.yes = vals.filter(v => v === true).length;
       if (c.type === 'number') s.sum = vals.reduce((a, b) => a + Number(b), 0);
@@ -638,7 +695,7 @@ class Service {
 
 function evalCondition(v, c, field) {
   const op = c.op;
-  const empty = v === undefined || v === null || v === '';
+  const empty = v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
   if (op === 'empty') return empty;
   if (op === 'notempty') return !empty;
   const type = field.type;
@@ -667,9 +724,10 @@ function evalCondition(v, c, field) {
     }
   }
   if (type === 'select') {
-    const list = Array.isArray(c.value) ? c.value : [c.value];
-    if (op === 'in') return !empty && list.includes(v);
-    if (op === 'notin') return empty || !list.includes(v);
+    const list = (Array.isArray(c.value) ? c.value : [c.value]).map(String);
+    const have = Array.isArray(v) ? v.map(String) : (empty ? [] : [String(v)]);
+    if (op === 'in') return have.some(x => list.includes(x));
+    if (op === 'notin') return !have.some(x => list.includes(x));
     return false;
   }
   if (type === 'date') {

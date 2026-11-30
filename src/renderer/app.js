@@ -100,6 +100,8 @@
     return h('label', { class: 'field' }, h('span', { class: required ? 'req' : '' }, label), input);
   }
 
+  window.UI = { h, clear, field };
+
   function todayStr() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -375,7 +377,7 @@
         else if (c.type === 'number') detail = `${t('dash.sum')}: ${fmtNum(c.sum)} — ${t('dash.filled')}: ${fmtNum(c.filled)}`;
         else if (c.type === 'select') detail = c.criterion.options.map(o => `${pick(o, 'label')}: ${fmtNum(c.byOption[o.value] || 0)}`).join(' · ');
         else detail = `${t('dash.filled')}: ${fmtNum(c.filled)}`;
-        return h('tr', null, h('td', null, pick(c.criterion, 'label')), h('td', null, detail));
+        return h('tr', null, h('td', null, pick(c.criterion, 'label'), c.scope === 'member' ? h('span', { class: 'muted small' }, ' ', t('dash.persons_suffix')) : null), h('td', null, detail));
       }))) : h('div', { class: 'muted' }, t('family.no_criteria')));
 
     main.appendChild(h('div', { class: 'grid cols-2' }, areaPanel, h('div', null, distPanel, critPanel)));
@@ -392,7 +394,12 @@
 
   function fieldLabel(f) {
     if (!f) return '';
-    if (f.criterion) return pick(f.criterion, 'label');
+    if (f.criterion) {
+      let x = pick(f.criterion, 'label');
+      if (f.row) x += ` — ${pick(f.row, 'label')}`;
+      if (f.col) x += ` — ${pick(f.col, 'label')}`;
+      return f.agg ? t(`agg.${f.agg}`, { x }) : x;
+    }
     if (f.aid) return t(f.i18n, { name: pick(f.aid, 'name') });
     return t(f.i18n);
   }
@@ -409,7 +416,8 @@
       const groups = [
         { label: t('filter.builtin'), items: fields.filter(f => !f.criterion && !f.id.startsWith('days_since_aid') && f.id !== 'aid_count') },
         { label: t('filter.aid'), items: fields.filter(f => f.id.startsWith('days_since_aid') || f.id === 'aid_count') },
-        { label: t('filter.custom'), items: fields.filter(f => f.criterion) },
+        { label: t('filter.custom'), items: fields.filter(f => f.criterion && f.criterion.scope !== 'member') },
+        { label: t('filter.member'), items: fields.filter(f => f.criterion && f.criterion.scope === 'member') },
       ];
       return h('select', {
         class: 'field-sel',
@@ -423,7 +431,7 @@
       if (['empty', 'notempty', 'yes', 'no'].includes(c.op)) return null;
       if (f.type === 'select') {
         const vals = Array.isArray(c.value) ? c.value : [];
-        return h('div', { class: 'multi' }, f.criterion.options.map(o => h('label', { class: 'check' },
+        return h('div', { class: 'multi' }, (f.options || f.criterion.options || []).map(o => h('label', { class: 'check' },
           h('input', {
             type: 'checkbox', checked: vals.includes(o.value),
             onchange: e => {
@@ -632,29 +640,19 @@
   // ================================================================ family form
   const RELATIONS = ['spouse', 'son', 'daughter', 'father', 'mother', 'brother', 'sister', 'grandchild', 'other'];
 
-  function criterionInput(c, value, onChange) {
-    if (c.type === 'yesno') {
-      return h('select', { onchange: e => onChange(e.target.value === '' ? '' : e.target.value === 'yes') },
-        h('option', { value: '' }, '—'),
-        h('option', { value: 'yes', selected: value === true }, t('yes')),
-        h('option', { value: 'no', selected: value === false }, t('no')));
-    }
-    if (c.type === 'select') {
-      return h('select', { onchange: e => onChange(e.target.value) },
-        h('option', { value: '' }, '—'), c.options.map(o => h('option', { value: o.value, selected: o.value === value }, pick(o, 'label'))));
-    }
-    const type = c.type === 'number' ? 'number' : c.type === 'date' ? 'date' : 'text';
-    return h('input', { type, step: type === 'number' ? 'any' : null, value: value === undefined || value === null ? '' : value, oninput: e => onChange(e.target.value) });
-  }
-
   async function viewFamilyForm(main) {
     const id = state.params.id;
     const readOnly = !can('editor');
-    const criteria = await api('listCriteria', false);
-    const fam = id ? await api('getFamily', id) : { head_name: '', custom: {}, members: [], distributions: [] };
+    const [famCriteria, memCriteria, sections] = await Promise.all([api('listCriteria', false, 'family'), api('listCriteria', false, 'member'), api('listSections')]);
+    const fam = id ? await api('getFamily', id) : { head_name: '', custom: {}, head_custom: {}, members: [], distributions: [] };
     const nextNo = id ? null : await api('nextFileNo');
     const f = state.params.draft || JSON.parse(JSON.stringify(fam));
     delete state.params.draft;
+    f.custom = f.custom || {};
+    f.head_custom = f.head_custom || {};
+    for (const m of f.members) m.custom = m.custom || {};
+    const famSections = sections.filter(x => x.scope === 'family');
+    const memSections = sections.filter(x => x.scope === 'member');
     const markDirty = () => { state.dirty = true; };
 
     const inp = (key, type = 'text') => h('input', { type, value: f[key] || '', disabled: readOnly, oninput: e => { f[key] = e.target.value; markDirty(); } });
@@ -691,7 +689,7 @@
             });
           } else {
             f.members.push({ full_name: d.full_name, national_id: d.national_id, birth_date: d.birth_date, father_name: d.father_name,
-              mother_name: d.mother_name, birth_place: d.birth_place, has_disability: false, chronic_illness: false });
+              mother_name: d.mother_name, birth_place: d.birth_place, has_disability: false, chronic_illness: false, custom: {} });
           }
           state.dirty = true;
           state.params = { ...state.params, draft: f };
@@ -724,23 +722,25 @@
         field(t('f.address'), inp('address'))),
       h('div', { style: { marginTop: '12px' } }, field(t('f.notes'), h('textarea', { disabled: readOnly, oninput: e => { f.notes = e.target.value; markDirty(); } }, f.notes || '')))));
 
-    // --- criteria
-    const critPanel = h('div', { class: 'panel' }, h('h2', null, t('family.criteria')));
-    if (!criteria.length) critPanel.appendChild(h('div', { class: 'muted' }, t('family.no_criteria')));
-    else {
-      critPanel.appendChild(h('div', { class: 'grid cols-3' }, criteria.map(c => {
-        const el = criterionInput(c, f.custom[c.key], v => { f.custom[c.key] = v; markDirty(); });
-        el.disabled = readOnly;
-        return field(pick(c, 'label'), el, c.required);
-      })));
+    // --- head of family: person criteria (status, health, work, education)
+    if (memCriteria.length) {
+      const headDetails = h('details', { class: 'panel person-details' },
+        h('summary', null, h('strong', null, t('family.head_details')), ' ',
+          h('span', { class: 'badge' }, `${window.CriteriaForm.filledCount(memCriteria, f.head_custom)} / ${memCriteria.length}`)),
+        window.CriteriaForm.render({ criteria: memCriteria, sections: memSections, values: f.head_custom, readOnly, onChange: markDirty }));
+      main.appendChild(headDetails);
     }
-    main.appendChild(critPanel);
+
+    // --- family criteria
+    main.appendChild(h('div', { class: 'panel' }, h('h2', null, t('family.criteria')),
+      window.CriteriaForm.render({ criteria: famCriteria, sections: famSections, values: f.custom, readOnly, onChange: markDirty })));
 
     // --- members
     const memWrap = h('div', { class: 'table-wrap' });
     function renderMembers() {
       clear(memWrap);
       const thead = h('thead', null, h('tr', null,
+        memCriteria.length ? h('th', null, t('member.details')) : null,
         ['m.full_name', 'm.national_id', 'm.birth_date', 'm.age', 'm.gender', 'm.relation', 'm.has_disability', 'm.chronic_illness', 'm.occupation', 'm.father_name', 'm.mother_name', 'm.birth_place'].map(k => h('th', null, t(k))), h('th', null, '')));
       const tbody = h('tbody', null, f.members.map((m, i) => {
         const txt = (k, type = 'text') => h('input', { type, value: m[k] || '', disabled: readOnly, oninput: e => { m[k] = e.target.value; markDirty(); if (k === 'birth_date') ageCell.textContent = ageOf(m[k]); } });
@@ -748,7 +748,16 @@
         const ageCell = h('td', { class: 'num' }, ageOf(m.birth_date));
         const nid = txt('national_id');
         nid.addEventListener('change', () => checkDup(nid.value));
-        return h('tr', null,
+        const detailsBtn = memCriteria.length ? h('td', null, h('button', {
+          class: 'btn small', onclick: async () => {
+            const copy = JSON.parse(JSON.stringify(m.custom || {}));
+            const ok = await modal(t('member.details_title', { name: m.full_name || '—' }),
+              window.CriteriaForm.render({ criteria: memCriteria, sections: memSections, values: copy, readOnly }),
+              readOnly ? [{ label: t('close'), value: false }] : [{ label: t('cancel'), value: false }, { label: t('confirm'), value: true, kind: 'primary' }], { wide: true });
+            if (ok) { m.custom = copy; markDirty(); renderMembers(); }
+          },
+        }, '📋 ', `${window.CriteriaForm.filledCount(memCriteria, m.custom)}`)) : null;
+        return h('tr', null, detailsBtn,
           h('td', null, txt('full_name')), h('td', null, nid), h('td', null, txt('birth_date', 'date')), ageCell,
           h('td', null, genderSel(m.gender, v => { m.gender = v; })),
           h('td', null, h('select', { disabled: readOnly, onchange: e => { m.relation = e.target.value; markDirty(); } }, h('option', { value: '' }, '—'),
@@ -763,7 +772,7 @@
     renderMembers();
     main.appendChild(h('div', { class: 'panel' },
       h('div', { class: 'page-head', style: { marginBottom: '10px' } }, h('h2', { style: { margin: 0 } }, `${t('m.title')} (${f.members.length + 1})`),
-        readOnly ? null : h('button', { class: 'btn', onclick: () => { f.members.push({ full_name: '', has_disability: false, chronic_illness: false }); markDirty(); renderMembers(); const ins = memWrap.querySelectorAll('tbody tr:last-child input'); if (ins[0]) ins[0].focus(); } }, '+ ', t('m.add'))),
+        readOnly ? null : h('button', { class: 'btn', onclick: () => { f.members.push({ full_name: '', has_disability: false, chronic_illness: false, custom: {} }); markDirty(); renderMembers(); const ins = memWrap.querySelectorAll('tbody tr:last-child input'); if (ins[0]) ins[0].focus(); } }, '+ ', t('m.add'))),
       memWrap));
 
     // --- aid history
@@ -1000,61 +1009,164 @@
 
   // ================================================================ criteria
   async function viewCriteria(main) {
-    const list = await api('listCriteria', true);
-    main.appendChild(pageHead(t('crit.title'), h('button', { class: 'btn primary', onclick: () => editCriterion({ type: 'yesno', points: 0, active: true, options: [], sort_order: list.length + 1 }) }, '+ ', t('crit.new'))));
-    main.appendChild(h('div', { class: 'alert info' }, t('crit.help')));
-    const wrap = h('div', { class: 'table-wrap' });
-    if (!list.length) wrap.appendChild(h('div', { class: 'empty' }, t('none')));
-    else {
-      wrap.appendChild(h('table', null,
-        h('thead', null, h('tr', null, h('th', null, t('crit.order')), h('th', null, t('crit.label')), h('th', null, t('crit.type')), h('th', null, t('crit.points')), h('th', null, t('crit.required')), h('th', null, t('active')), h('th', null, ''))),
-        h('tbody', null, list.map(c => h('tr', null,
-          h('td', { class: 'num' }, c.sort_order), h('td', null, pick(c, 'label')), h('td', null, t(`type.${c.type}`)),
-          h('td', null, c.type === 'select' ? c.options.map(o => `${pick(o, 'label')}: ${o.points}`).join(' · ') : (c.type === 'yesno' || c.type === 'number') ? `${c.points}${c.max_points !== null && c.max_points !== undefined ? ` (≤ ${c.max_points})` : ''}` : ''),
-          h('td', null, c.required ? '✓' : ''), h('td', null, h('span', { class: `badge ${c.active ? 'ok' : ''}` }, c.active ? t('active') : t('inactive'))),
+    const scope = state.params.scope === 'member' ? 'member' : 'family';
+    const [all, sections] = await Promise.all([api('listCriteria', true, scope), api('listSections', scope)]);
+    main.appendChild(pageHead(t('crit.title'),
+      h('button', {
+        class: 'btn', onclick: async () => {
+          const n = await safe(() => api('addFormCriteria', true));
+          if (n !== undefined) { toast(t('crit.form_added', { n }), 'ok'); renderShell(); }
+        },
+      }, '📄 ', t('crit.add_form')),
+      h('button', { class: 'btn', onclick: () => editSection({ scope, sort_order: (sections.length + 1) * 10 }) }, '+ ', t('crit.new_section')),
+      h('button', { class: 'btn primary', onclick: () => editCriterion({ scope, type: 'yesno', points: 0, active: true, options: [], columns: [], rows: [], sort_order: (all.length + 1) * 10 }, all, sections) }, '+ ', t('crit.new'))));
+    main.appendChild(h('div', { class: 'tabs' },
+      ['family', 'member'].map(sc => h('button', { class: scope === sc ? 'active' : '', onclick: () => navigate('criteria', { scope: sc }) }, t(`crit.scope_${sc}`)))));
+    main.appendChild(h('div', { class: 'alert info' }, scope === 'member' ? t('crit.member_help') : t('crit.help')));
+
+    const byKey = new Map(all.map(c => [c.key, c]));
+    const groups = sections.map(sec => ({ sec, items: all.filter(c => c.section_id === sec.id) }));
+    groups.push({ sec: null, items: all.filter(c => !c.section_id || !sections.some(x => x.id === c.section_id)) });
+    for (const g of groups) {
+      if (!g.sec && !g.items.length) continue;
+      const head = h('div', { class: 'page-head', style: { marginBottom: '8px' } },
+        h('h3', { style: { margin: 0 } }, g.sec ? pick(g.sec, 'label') : t('crit.no_section')),
+        g.sec ? h('div', { class: 'toolbar' },
+          h('button', { class: 'btn small', onclick: () => editSection(g.sec) }, t('edit')),
+          h('button', { class: 'btn small danger', onclick: async () => { if (await confirmDialog(t('crit.section_delete_warn'), true) && await safe(() => api('deleteSection', g.sec.id))) renderShell(); } }, t('delete'))) : null);
+      const rows = g.items.map(c => {
+        let pts = '';
+        if (c.type === 'select') pts = c.options.map(o => `${pick(o, 'label')}: ${o.points}`).join(' · ');
+        else if (c.type === 'yesno' || c.type === 'number') pts = `${c.points}${c.max_points !== null && c.max_points !== undefined ? ` (≤ ${c.max_points})` : ''}`;
+        const parent = c.show_if ? byKey.get(c.show_if.key) : null;
+        return h('tr', null,
+          h('td', null, pick(c, 'label'), parent ? h('div', { class: 'muted small' }, '↳ ', t('crit.show_if'), ': ', pick(parent, 'label')) : null),
+          h('td', null, t(`type.${c.type}`), c.type === 'table' ? h('div', { class: 'muted small' }, c.columns.map(x => pick(x, 'label')).join('، ')) : null),
+          h('td', null, pts),
+          h('td', null, c.required ? '✓' : ''),
+          h('td', null, h('span', { class: `badge ${c.active ? 'ok' : ''}` }, c.active ? t('active') : t('inactive'))),
           h('td', null, h('div', { class: 'toolbar' },
-            h('button', { class: 'btn small', onclick: () => editCriterion(c) }, t('edit')),
-            h('button', { class: 'btn small danger', onclick: async () => { if (await confirmDialog(t('crit.delete_warn'), true) && await safe(() => api('deleteCriterion', c.id))) { toast(t('deleted'), 'ok'); renderShell(); } } }, t('delete')))))))));
+            h('button', { class: 'btn small', onclick: () => editCriterion(c, all, sections) }, t('edit')),
+            h('button', { class: 'btn small danger', onclick: async () => { if (await confirmDialog(t('crit.delete_warn'), true) && await safe(() => api('deleteCriterion', c.id))) { toast(t('deleted'), 'ok'); renderShell(); } } }, t('delete')))));
+      });
+      main.appendChild(h('div', { class: 'panel' }, head,
+        rows.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, t('crit.label')), h('th', null, t('crit.type')), h('th', null, t('crit.points')), h('th', null, t('crit.required')), h('th', null, t('active')), h('th', null, ''))),
+          h('tbody', null, rows))) : h('div', { class: 'muted' }, t('none'))));
     }
-    main.appendChild(wrap);
   }
 
-  async function editCriterion(orig) {
+  async function editSection(orig) {
+    const sec = { ...orig };
+    const txt = k => h('input', { type: 'text', value: sec[k] || '', oninput: e => { sec[k] = e.target.value; } });
+    const num = k => h('input', { type: 'number', value: sec[k] || 0, oninput: e => { sec[k] = e.target.value; } });
+    const r = await modal(sec.id ? t('crit.edit_section') : t('crit.new_section'), h('div', { class: 'grid' },
+      field(t('crit.label_ar'), txt('label_ar')), field(t('crit.label_en'), txt('label_en')), field(t('crit.order'), num('sort_order'))), [
+      { label: t('cancel'), value: null },
+      { label: t('save'), kind: 'primary', onClick: () => safe(() => api('saveSection', sec)).then(x => x || false) },
+    ]);
+    if (r) { toast(t('saved'), 'ok'); renderShell(); }
+  }
+
+  // options of a table column, edited as lines "Arabic | English"
+  const optionsToText = opts => (opts || []).map(o => `${o.label_ar || ''} | ${o.label_en || ''}`).join('\n');
+  function textToOptions(text, old) {
+    return String(text || '').split('\n').map(l => l.trim()).filter(Boolean).map((l, i) => {
+      const [ar, en] = l.split('|').map(x => (x || '').trim());
+      const prev = (old || []).find(o => o.label_ar === ar || (en && o.label_en === en)) || (old || [])[i];
+      return { value: prev ? prev.value : undefined, label_ar: ar, label_en: en || '' };
+    });
+  }
+
+  async function editCriterion(orig, all, sections) {
     const c = JSON.parse(JSON.stringify(orig));
+    c.options = c.options || []; c.columns = c.columns || []; c.rows = c.rows || [];
     const body = h('div', { class: 'grid' });
-    const optsWrap = h('div');
-    const pointsWrap = h('div', { class: 'grid cols-2' });
-    const typeSel = h('select', { onchange: e => { c.type = e.target.value; if (c.type === 'select' && !c.options.length) c.options.push({ label_ar: '', label_en: '', label_hy: '', points: 0 }); renderType(); } },
-      ['yesno', 'number', 'select', 'text', 'date'].map(x => h('option', { value: x, selected: c.type === x }, t(`type.${x}`))));
-    if (c.id) typeSel.disabled = true; // changing type would invalidate stored values
-    const txt = (k) => h('input', { type: 'text', value: c[k] || '', oninput: e => { c[k] = e.target.value; } });
-    const num = (k) => h('input', { type: 'number', step: 'any', value: c[k] === null || c[k] === undefined ? '' : c[k], oninput: e => { c[k] = e.target.value; } });
+    const typeWrap = h('div');
+    const txt = (obj, k) => h('input', { type: 'text', value: obj[k] || '', oninput: e => { obj[k] = e.target.value; } });
+    const num = (obj, k) => h('input', { type: 'number', step: 'any', value: obj[k] === null || obj[k] === undefined ? '' : obj[k], oninput: e => { obj[k] = e.target.value; } });
+    const typeSel = h('select', {
+      disabled: !!c.id, // changing the type would invalidate stored answers
+      onchange: e => {
+        c.type = e.target.value;
+        if (c.type === 'select' && !c.options.length) c.options.push({ label_ar: '', label_en: '', points: 0 });
+        if (c.type === 'table' && !c.columns.length) c.columns.push({ label_ar: '', label_en: '', type: 'text' });
+        renderType();
+      },
+    }, ['yesno', 'number', 'select', 'text', 'longtext', 'date', 'table'].map(x => h('option', { value: x, selected: c.type === x }, t(`type.${x}`))));
+    const secSel = h('select', { onchange: e => { c.section_id = e.target.value ? Number(e.target.value) : null; } },
+      h('option', { value: '' }, t('crit.no_section')), sections.map(sec => h('option', { value: sec.id, selected: sec.id === c.section_id }, pick(sec, 'label'))));
+
     function renderType() {
-      clear(pointsWrap); clear(optsWrap);
-      if (c.type === 'yesno') pointsWrap.appendChild(field(t('crit.points_yesno'), num('points')));
-      if (c.type === 'number') { pointsWrap.appendChild(field(t('crit.points_number'), num('points'))); pointsWrap.appendChild(field(t('crit.max_points'), num('max_points'))); }
+      clear(typeWrap);
+      if (c.type === 'yesno') typeWrap.appendChild(h('div', { class: 'grid cols-2' }, field(t('crit.points_yesno'), num(c, 'points'))));
+      if (c.type === 'number') typeWrap.appendChild(h('div', { class: 'grid cols-2' }, field(t('crit.points_number'), num(c, 'points')), field(t('crit.max_points'), num(c, 'max_points'))));
       if (c.type === 'select') {
-        optsWrap.appendChild(h('h3', null, t('crit.options')));
-        optsWrap.appendChild(h('div', { class: 'opt-row muted small' }, h('div', null, t('crit.label_ar')), h('div', null, t('crit.label_en')), h('div', null, t('crit.label_hy')), h('div', null, t('crit.points')), h('div')));
-        c.options.forEach((o, i) => {
-          const oi = k => h('input', { type: k === 'points' ? 'number' : 'text', step: 'any', value: o[k] === undefined ? '' : o[k], oninput: e => { o[k] = e.target.value; } });
-          optsWrap.appendChild(h('div', { class: 'opt-row' }, oi('label_ar'), oi('label_en'), oi('label_hy'), oi('points'),
-            h('button', { class: 'btn small danger', onclick: () => { c.options.splice(i, 1); renderType(); } }, '✕')));
+        typeWrap.appendChild(h('h3', null, t('crit.options')));
+        typeWrap.appendChild(h('div', { class: 'opt-row muted small' }, h('div', null, t('crit.label_ar')), h('div', null, t('crit.label_en')), h('div', null, t('crit.points')), h('div')));
+        c.options.forEach((o, i) => typeWrap.appendChild(h('div', { class: 'opt-row' }, txt(o, 'label_ar'), txt(o, 'label_en'), num(o, 'points'),
+          h('button', { class: 'btn small danger', onclick: () => { c.options.splice(i, 1); renderType(); } }, '✕'))));
+        typeWrap.appendChild(h('button', { class: 'btn small', onclick: () => { c.options.push({ label_ar: '', label_en: '', points: 0 }); renderType(); } }, '+ ', t('crit.add_option')));
+      }
+      if (c.type === 'table') {
+        typeWrap.appendChild(h('h3', null, t('crit.columns')));
+        c.columns.forEach((col, i) => {
+          const optsBox = h('textarea', { rows: 3, placeholder: 'شهري | Monthly', oninput: e => { col.options = textToOptions(e.target.value, col._old || col.options); } }, optionsToText(col.options));
+          col._old = col._old || col.options;
+          const colType = h('select', { onchange: e => { col.type = e.target.value; renderType(); } },
+            ['text', 'number', 'yesno', 'select'].map(x => h('option', { value: x, selected: col.type === x }, t(`type.${x}`))));
+          typeWrap.appendChild(h('div', { class: 'col-editor' },
+            h('div', { class: 'opt-row' }, txt(col, 'label_ar'), txt(col, 'label_en'), colType,
+              h('button', { class: 'btn small danger', onclick: () => { c.columns.splice(i, 1); renderType(); } }, '✕')),
+            col.type === 'select' ? field(t('crit.col_options'), optsBox) : null));
         });
-        optsWrap.appendChild(h('button', { class: 'btn small', onclick: () => { c.options.push({ label_ar: '', label_en: '', label_hy: '', points: 0 }); renderType(); } }, '+ ', t('crit.add_option')));
+        typeWrap.appendChild(h('button', { class: 'btn small', onclick: () => { c.columns.push({ label_ar: '', label_en: '', type: 'text' }); renderType(); } }, '+ ', t('crit.add_column')));
+        typeWrap.appendChild(h('h3', { style: { marginTop: '14px' } }, t('crit.rows')));
+        typeWrap.appendChild(h('div', { class: 'muted small', style: { marginBottom: '6px' } }, t('crit.rows_help')));
+        c.rows.forEach((r, i) => typeWrap.appendChild(h('div', { class: 'opt-row' }, txt(r, 'label_ar'), txt(r, 'label_en'), h('div'),
+          h('button', { class: 'btn small danger', onclick: () => { c.rows.splice(i, 1); renderType(); } }, '✕'))));
+        typeWrap.appendChild(h('button', { class: 'btn small', onclick: () => { c.rows.push({ label_ar: '', label_en: '' }); renderType(); } }, '+ ', t('crit.add_row')));
+      }
+    }
+
+    // conditional question
+    const condWrap = h('div');
+    const parents = all.filter(x => x.key !== c.key && ['yesno', 'select'].includes(x.type));
+    c.show_if = c.show_if || null;
+    function renderCond() {
+      clear(condWrap);
+      const sel = h('select', {
+        onchange: e => { c.show_if = e.target.value ? { key: e.target.value, values: [] } : null; renderCond(); },
+      }, h('option', { value: '' }, t('crit.show_if_none')), parents.map(p => h('option', { value: p.key, selected: c.show_if && c.show_if.key === p.key }, pick(p, 'label'))));
+      condWrap.appendChild(field(t('crit.show_if'), sel));
+      const parent = c.show_if ? parents.find(p => p.key === c.show_if.key) : null;
+      if (parent) {
+        const opts = parent.type === 'yesno' ? [{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }] : parent.options.map(o => ({ value: o.value, label: pick(o, 'label') }));
+        condWrap.appendChild(h('div', { style: { marginTop: '6px' } }, h('div', { class: 'muted small' }, t('crit.show_if_values')),
+          h('div', { class: 'multi' }, opts.map(o => h('label', { class: 'check' }, h('input', {
+            type: 'checkbox', checked: c.show_if.values.includes(o.value),
+            onchange: e => { const set = new Set(c.show_if.values); if (e.target.checked) set.add(o.value); else set.delete(o.value); c.show_if.values = [...set]; },
+          }), o.label)))));
       }
     }
     renderType();
-    body.appendChild(h('div', { class: 'grid cols-3' }, field(t('crit.label_ar'), txt('label_ar')), field(t('crit.label_en'), txt('label_en')), field(t('crit.label_hy'), txt('label_hy'))));
-    body.appendChild(h('div', { class: 'grid cols-2' }, field(t('crit.type'), typeSel), field(t('crit.order'), num('sort_order'))));
-    body.appendChild(pointsWrap);
-    body.appendChild(optsWrap);
+    renderCond();
+    body.appendChild(h('div', { class: 'grid cols-2' }, field(t('crit.label_ar'), txt(c, 'label_ar')), field(t('crit.label_en'), txt(c, 'label_en'))));
+    body.appendChild(h('div', { class: 'grid cols-3' }, field(t('crit.type'), typeSel), field(t('crit.section'), secSel), field(t('crit.order'), num(c, 'sort_order'))));
+    body.appendChild(typeWrap);
+    body.appendChild(condWrap);
     body.appendChild(h('div', { class: 'toolbar' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: c.required, onchange: e => { c.required = e.target.checked; } }), t('crit.required')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: c.active !== false, onchange: e => { c.active = e.target.checked; } }), t('active'))));
     const r = await modal(c.id ? t('crit.edit') : t('crit.new'), body, [
       { label: t('cancel'), value: null },
-      { label: t('save'), kind: 'primary', onClick: () => safe(() => api('saveCriterion', c)).then(x => x || false) },
+      {
+        label: t('save'), kind: 'primary', onClick: () => {
+          for (const col of c.columns) delete col._old;
+          if (c.show_if && !c.show_if.values.length) c.show_if = null;
+          return safe(() => api('saveCriterion', c)).then(x => x || false);
+        },
+      },
     ], { wide: true });
     if (r) { toast(t('saved'), 'ok'); renderShell(); }
   }
@@ -1064,8 +1176,8 @@
     const list = await api('listAidTypes');
     main.appendChild(pageHead(t('aid.title'), h('button', { class: 'btn primary', onclick: () => editAid({ active: true }) }, '+ ', t('aid.new'))));
     main.appendChild(h('div', { class: 'table-wrap' }, h('table', null,
-      h('thead', null, h('tr', null, h('th', null, t('aid.name_ar')), h('th', null, t('aid.name_en')), h('th', null, t('aid.name_hy')), h('th', null, t('aid.unit')), h('th', null, t('active')), h('th', null, ''))),
-      h('tbody', null, list.map(a => h('tr', null, h('td', null, a.name_ar), h('td', null, a.name_en), h('td', null, a.name_hy), h('td', null, a.unit || ''),
+      h('thead', null, h('tr', null, h('th', null, t('aid.name_ar')), h('th', null, t('aid.name_en')), h('th', null, t('aid.unit')), h('th', null, t('active')), h('th', null, ''))),
+      h('tbody', null, list.map(a => h('tr', null, h('td', null, a.name_ar), h('td', null, a.name_en), h('td', null, a.unit || ''),
         h('td', null, h('span', { class: `badge ${a.active ? 'ok' : ''}` }, a.active ? t('active') : t('inactive'))),
         h('td', null, h('div', { class: 'toolbar' },
           h('button', { class: 'btn small', onclick: () => editAid(a) }, t('edit')),
@@ -1075,7 +1187,7 @@
   async function editAid(orig) {
     const a = { ...orig };
     const txt = k => h('input', { type: 'text', value: a[k] || '', oninput: e => { a[k] = e.target.value; } });
-    const body = h('div', { class: 'grid' }, field(t('aid.name_ar'), txt('name_ar')), field(t('aid.name_en'), txt('name_en')), field(t('aid.name_hy'), txt('name_hy')), field(t('aid.unit'), txt('unit')),
+    const body = h('div', { class: 'grid' }, field(t('aid.name_ar'), txt('name_ar')), field(t('aid.name_en'), txt('name_en')), field(t('aid.unit'), txt('unit')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.active !== false, onchange: e => { a.active = e.target.checked; } }), t('active')));
     const r = await modal(a.id ? t('edit') : t('aid.new'), body, [
       { label: t('cancel'), value: null },

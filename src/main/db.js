@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
@@ -74,6 +74,14 @@ CREATE TABLE IF NOT EXISTS criteria (
   sort_order INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS criteria_sections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT UNIQUE,
+  scope TEXT NOT NULL DEFAULT 'family',          -- family | member
+  label_ar TEXT, label_en TEXT, label_hy TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS aid_types (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name_ar TEXT, name_en TEXT, name_hy TEXT,
@@ -114,8 +122,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 // columns added in v0.3 (ID card fields)
 const ADDED_COLUMNS = {
-  families: [['head_father_name', 'TEXT'], ['head_mother_name', 'TEXT'], ['head_birth_place', 'TEXT']],
-  members: [['father_name', 'TEXT'], ['mother_name', 'TEXT'], ['birth_place', 'TEXT']],
+  families: [['head_father_name', 'TEXT'], ['head_mother_name', 'TEXT'], ['head_birth_place', 'TEXT'],
+    ['head_custom', "TEXT NOT NULL DEFAULT '{}'"]],
+  members: [['father_name', 'TEXT'], ['mother_name', 'TEXT'], ['birth_place', 'TEXT'], ['custom', "TEXT NOT NULL DEFAULT '{}'"]],
+  // v0.4: per-person criteria, sections, tables, conditional questions
+  criteria: [['scope', "TEXT NOT NULL DEFAULT 'family'"], ['section_id', 'INTEGER'], ['columns', "TEXT NOT NULL DEFAULT '[]'"],
+    ['rows', "TEXT NOT NULL DEFAULT '[]'"], ['show_if', 'TEXT']],
 };
 
 const REQUIRED_TABLES = ['users', 'families', 'members', 'criteria', 'aid_types', 'distributions'];

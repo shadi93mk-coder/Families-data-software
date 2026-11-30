@@ -16,7 +16,7 @@
   --side: #183642;
   --side-text: #d6e4ea;
   --radius: 8px;
-  --font: "Segoe UI", Tahoma, "Noto Sans Arabic", "Noto Sans Armenian", Sylfaen, Arial, sans-serif;
+  --font: "Segoe UI", Tahoma, "Noto Sans Arabic", Arial, sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -190,3 +190,14 @@ html[dir=rtl] #toast-root { transform: translateX(50%); }
 .scan-capture:focus { outline: none; border-style: solid; }
 td input[type=text] { min-width: 110px; }
 td input[type=date] { min-width: 140px; }
+
+/* ---------- criteria form */
+.crit-section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.crit-section:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.crit-section h3 { color: var(--primary-dark); }
+.crit-table table th.row-label { background: #f7f9fb; font-weight: 600; white-space: nowrap; }
+.crit-table td select, .crit-table td input { min-width: 90px; }
+.person-details summary { cursor: pointer; padding: 4px 0; }
+.person-details[open] summary { margin-bottom: 12px; }
+.col-editor { border: 1px dashed var(--border); border-radius: 6px; padding: 8px; margin-bottom: 6px; }
+.opt-row { grid-template-columns: 1fr 1fr 120px 34px; }

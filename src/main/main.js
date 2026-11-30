@@ -81,7 +81,7 @@ function imageRenderer(file) {
 const SERVICE_METHODS = [
   'currentUser', 'changePassword',
   'listUsers', 'saveUser', 'deleteUser', 'listAudit',
-  'listCriteria', 'saveCriterion', 'deleteCriterion',
+  'listCriteria', 'saveCriterion', 'deleteCriterion', 'listSections', 'saveSection', 'deleteSection', 'addFormCriteria',
   'listAidTypes', 'saveAidType', 'deleteAidType',
   'getFamily', 'saveFamily', 'findByNationalId', 'nextFileNo', 'archiveFamily', 'restoreFamily', 'deleteFamilyPermanently',
   'recordDistribution', 'deleteDistribution', 'listDistributions',
@@ -136,11 +136,11 @@ function registerIpc() {
   ipcMain.handle('settings:get', wrap(() => {
     const c = store.config.all();
     return {
-      lang: c.lang, org_name: c.org_name, backup_keep: Number(c.backup_keep), backup_extra_dir: c.backup_extra_dir,
+      lang: c.lang === 'en' ? 'en' : 'ar', org_name: c.org_name, backup_keep: Number(c.backup_keep), backup_extra_dir: c.backup_extra_dir,
       last_backup: c.last_backup, auto_lock_minutes: Number(c.auto_lock_minutes), recovery_confirmed: !!c.recovery_confirmed,
     };
   }));
-  ipcMain.handle('settings:setLang', wrap(l => { if (['ar', 'en', 'hy'].includes(l)) store.config.set({ lang: l }); return true; }));
+  ipcMain.handle('settings:setLang', wrap(l => { if (['ar', 'en'].includes(l)) store.config.set({ lang: l }); return true; }));
   ipcMain.handle('settings:save', wrap(s => {
     svc().require('admin');
     const v = {};
@@ -215,7 +215,7 @@ function registerIpc() {
   }));
 
   // ---------------- excel
-  const lang = () => store.config.get('lang') || 'ar';
+  const lang = () => (store.config.get('lang') === 'en' ? 'en' : 'ar');
   const xlsxFilter = [{ name: 'Excel', extensions: ['xlsx'] }];
   ipcMain.handle('excel:exportFamilies', wrap(async (ids, defaultName) => {
     svc().require('viewer');
