@@ -1,13 +1,13 @@
 {
   "name": "families-data",
   "productName": "Families Data",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Offline family data management and aid distribution (Arabic / English)",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "dist:win": "electron-builder --win nsis portable"
+    "dist:win": "electron-builder --win"
   },
   "author": "Families Data",
   "license": "UNLICENSED",
@@ -33,8 +33,20 @@
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -42,6 +54,13 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "shortcutName": "Families Data"
-    }
+    },
+    "extraFiles": [
+      {
+        "from": "build/Families Data - Safe Mode.cmd",
+        "to": "Families Data - Safe Mode.cmd"
+      }
+    ],
+    "artifactName": "${productName}-${version}-${arch}.${ext}"
   }
 }

@@ -1294,7 +1294,9 @@
       }, '🔑 ', t('rec.new_key'))));
     main.appendChild(h('div', { class: 'panel small muted' },
       h('div', null, `${t('settings.version')}: ${info.version}`),
-      h('div', null, `${t('settings.data_dir')}: `, h('span', { dir: 'ltr' }, info.dataDir))));
+      h('div', null, `${t('settings.data_dir')}: `, h('span', { dir: 'ltr' }, info.dataDir)),
+      h('div', null, `${t('settings.system')}: `, h('span', { dir: 'ltr' }, `${info.arch}${info.safeMode ? ' — safe mode' : ''}`)),
+      h('div', null, `${t('settings.log_file')}: `, h('span', { dir: 'ltr' }, info.logFile))));
   }
 
   // ================================================================ audit

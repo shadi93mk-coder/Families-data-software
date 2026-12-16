@@ -14,9 +14,60 @@ const DB_FILE = path.join(dataRoot, 'data', 'families.db');
 const BACKUP_DIR = path.join(dataRoot, 'backups');
 const CONFIG_FILE = path.join(dataRoot, 'config.json');
 
+const LOG_FILE = path.join(dataRoot, 'logs', 'main.log');
+
 let win = null;
 let store = null;
 let backupTimer = null;
+
+// ---------------------------------------------------------------- diagnostics
+// Every start and every error is written to logs/main.log so problems on other computers can be diagnosed.
+function log(...parts) {
+  try {
+    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 1024 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.old');
+    const line = parts.map(x => (x instanceof Error ? `${x.message}\n${x.stack}` : typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' ');
+    fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${line}\n`);
+  } catch (_) { /* logging must never break the program */ }
+}
+
+function readConfigRaw() {
+  try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (_) { return {}; }
+}
+function writeConfigRaw(values) {
+  try {
+    fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...readConfigRaw(), ...values }, null, 2));
+  } catch (e) { log('config write failed', e); }
+}
+
+// Safe mode = no graphics acceleration. Used automatically after a graphics crash (old or missing
+// graphics drivers are the most common reason an Electron program shows a blank window or closes on start),
+// or on request with the "--safe-mode" switch (see "Families Data - Safe Mode.cmd").
+const SAFE_MODE = process.argv.includes('--safe-mode') || readConfigRaw().disable_gpu === true;
+if (SAFE_MODE) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu');
+}
+log('start', { version: app.getVersion(), electron: process.versions.electron, os: `${process.platform} ${require('os').release()}`, arch: process.arch, safeMode: SAFE_MODE });
+
+process.on('uncaughtException', err => {
+  log('uncaughtException', err);
+  try { dialog.showErrorBox('Families Data', `حدث خطأ غير متوقع / Unexpected error:\n\n${err.message}\n\n${LOG_FILE}`); } catch (_) { /* ignore */ }
+});
+process.on('unhandledRejection', err => log('unhandledRejection', err));
+
+let gpuCrashes = 0;
+app.on('child-process-gone', (_e, details) => {
+  log('child-process-gone', details);
+  if (details.type === 'GPU' && details.reason !== 'clean-exit' && !SAFE_MODE && ++gpuCrashes >= 1) {
+    // switch to safe mode permanently and restart
+    writeConfigRaw({ disable_gpu: true });
+    log('GPU crashed: restarting in safe mode');
+    app.relaunch({ args: process.argv.slice(1).concat(['--safe-mode']) });
+    app.exit(0);
+  }
+});
 
 function createWindow() {
   win = new BrowserWindow({
@@ -36,6 +87,20 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   setupSerial(win.webContents.session);
+  win.webContents.on('did-fail-load', (_e, code, desc) => log('did-fail-load', code, desc));
+  win.webContents.on('render-process-gone', (_e, details) => {
+    log('render-process-gone', details);
+    if (details.reason === 'clean-exit') return;
+    const r = dialog.showMessageBoxSync(win, {
+      type: 'error', title: 'Families Data',
+      message: 'توقفت واجهة البرنامج بشكل غير متوقع. سيتم إعادة تحميلها.\nThe window stopped unexpectedly and will be reloaded.',
+      buttons: ['إعادة التحميل / Reload', 'إعادة التشغيل بالوضع الآمن / Restart in safe mode'],
+    });
+    if (r === 1) { writeConfigRaw({ disable_gpu: true }); app.relaunch({ args: process.argv.slice(1).concat(['--safe-mode']) }); app.exit(0); return; }
+    win.reload();
+  });
+  win.on('unresponsive', () => log('window unresponsive'));
+  win.webContents.on('console-message', (_e, level, message) => { if (level >= 3) log('renderer error', message); });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -129,7 +194,8 @@ function registerIpc() {
   }));
 
   ipcMain.handle('app:info', wrap(() => ({
-    version: app.getVersion(), dataDir: dataRoot, dbFile: DB_FILE, backupDir: BACKUP_DIR, ...store.status(),
+    version: app.getVersion(), dataDir: dataRoot, dbFile: DB_FILE, backupDir: BACKUP_DIR, logFile: LOG_FILE,
+    arch: process.arch, safeMode: SAFE_MODE, ...store.status(),
   })));
 
   // ---------------- settings (plain config file, readable before login)
@@ -255,10 +321,26 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  // If the program is started again while it is already running, show the existing window
+  // (and recreate it if it was lost), instead of silently doing nothing.
+  app.on('second-instance', () => {
+    log('second-instance');
+    if (!win || win.isDestroyed()) { if (store) createWindow(); return; }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
 
   app.whenReady().then(() => {
-    store = new Store({ dbFile: DB_FILE, backupDir: BACKUP_DIR, configFile: CONFIG_FILE });
+    log('ready', { dataRoot });
+    try {
+      store = new Store({ dbFile: DB_FILE, backupDir: BACKUP_DIR, configFile: CONFIG_FILE });
+    } catch (e) {
+      log('cannot open data folder', e);
+      dialog.showErrorBox('Families Data', `تعذّر فتح مجلد البيانات / Cannot open the data folder:\n${dataRoot}\n\n${e.message}`);
+      app.exit(1);
+      return;
+    }
     // the encrypted file can be copied without logging in
     try { store.backups.runDaily(); } catch (e) { console.error('backup failed', e); }
     registerIpc();
@@ -268,6 +350,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    log('quit');
     if (backupTimer) clearInterval(backupTimer);
     try { if (store) store.logout(); } catch (_) { /* ignore */ }
     app.quit();

@@ -266,6 +266,8 @@
     'settings.org_name': ['اسم الجهة / الجمعية', 'Organization name'],
     'settings.auto_lock': ['قفل تلقائي بعد عدم الاستخدام (دقائق، 0 = إيقاف)', 'Auto-lock after inactivity (minutes, 0 = off)'],
     'settings.data_dir': ['مكان حفظ البيانات', 'Data location'],
+    'settings.system': ['النظام', 'System'],
+    'settings.log_file': ['ملف سجل الأخطاء', 'Error log file'],
     'settings.version': ['الإصدار', 'Version'],
 
     'dash.welcome': ['مرحباً، {name}', 'Welcome, {name}'],
